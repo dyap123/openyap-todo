@@ -1,7 +1,8 @@
 'use strict';
-/* Site buddy (ui-buddy.js + buddy-pixel.js): where he may roam (click-density lanes), the
- * pointer-events and visibility guards, the dialogue rotation, and the Settings toggle
- * (default on, off removes him immediately). Synthetic data only. */
+/* Site buddy (ui-buddy.js + buddy-pixel.js): where he may roam (click-density lanes, the
+ * corner fallback), staying on screen, the throttled idle loop, the pointer-events and
+ * visibility guards, the dialogue rotation, and the Settings toggle (default on, off removes
+ * him immediately). Synthetic data only. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -18,34 +19,36 @@ function load(store = {}) {
   const timers = [], listeners = [];
   const document = {readyState: 'complete', hidden: false, addEventListener: (t, f, o) => listeners.push({t, o}), removeEventListener() {}, querySelectorAll: () => [], body: null};
   const ctx = {document, localStorage: ls, setTimeout: (f, ms) => { timers.push(ms); return timers.length; }, clearTimeout() {}, console, Date, Math, JSON};
-  ctx.window = ctx; ctx.innerWidth = 1400; ctx.innerHeight = 900;
+  ctx.window = ctx; ctx.innerWidth = 1400; ctx.innerHeight = 900; ctx.addEventListener = (t, f, o) => listeners.push({t, o, win: 1});
   vm.createContext(ctx); vm.runInContext(src, ctx);
   return {B: ctx.OYBuddy, _: ctx.OYBuddy._, store, timers, listeners};
 }
 
 test('small, local, no interval timers, no names or addresses', () => {
-  assert(Buffer.byteLength(src) < 16 * 1024 && Buffer.byteLength(pixel) < 12 * 1024);
+  assert(Buffer.byteLength(src) < 24 * 1024 && Buffer.byteLength(pixel) < 12 * 1024);
   for (const file of [src, pixel]) {
     assert(!/https?:\/\//.test(file), 'no external URLs');
-    assert(!/setInterval/.test(file), 'one frame loop while visible, one timeout otherwise');
+    assert(!/setInterval/.test(file), 'no interval timers');
     assert(!/@[a-z0-9-]+\.[a-z]/i.test(file), 'no email addresses');
   }
 });
 
 test('loaded deferred and versioned after the pixel engine, cached in the public shell', () => {
-  const a = html.indexOf('<script src="./buddy-pixel.js?v=1" defer></script>'), b = html.indexOf('<script src="./ui-buddy.js?v=1" defer></script>');
+  const a = html.indexOf('<script src="./buddy-pixel.js?v=2" defer></script>'), b = html.indexOf('<script src="./ui-buddy.js?v=2" defer></script>');
   assert(a > 0 && b > a, 'buddy-pixel.js, then ui-buddy.js, both deferred');
   assert.match(sw, /'\.\/buddy-pixel\.js', '\.\/ui-buddy\.js'/);
-  assert.match(sw, /openyap-shell-v17/);
+  assert.match(sw, /openyap-shell-v18/);
 });
 
-test('Settings default is on; off is stored and stops scheduling', () => {
+test('Settings default is on; he stays (no appear/vanish cycle); off is stored and schedules nothing', () => {
   const {B, _, store, timers, listeners} = load();
   const ls = o => ({getItem: k => (k in o ? o[k] : null)});
   assert.equal(_.enabled(ls({})), true, 'absent means on');
   assert.equal(_.enabled(ls({oym_buddy: '0'})), false);
   assert.equal(_.enabled(ls({oym_buddy: '1'})), true);
-  assert(timers.some(ms => ms >= 45000 && ms <= 90000), 'first appearance 45–90 s out');
+  assert(timers.some(ms => ms > 0 && ms <= 2000), 'on screen shortly after load');
+  assert(!timers.some(ms => ms >= 45000), 'no appearance cycle');
+  assert(!/45000|90000/.test(src), 'no appear/vanish timers in the source');
   const pd = listeners.find(l => l.t === 'pointerdown'); assert(pd && pd.o.passive && pd.o.capture, 'presses counted passively in capture');
   B.setEnabled(false); assert.equal(store.oym_buddy, '0');
   B.setEnabled(true); assert(!('oym_buddy' in store), 'on clears the key back to the default');
@@ -65,10 +68,14 @@ test('pointer-events: only the sprite and the close button take the pointer', ()
 
 test('visibility guards and what he never stands over', () => {
   const {_} = load();
-  const ok = {enabled: true, hidden: false, reduced: false, width: 1280, modal: false};
+  const ok = {enabled: true, hidden: false, width: 1280};
   assert.equal(_.canShow(ok), true);
-  for (const [k, v] of [['enabled', false], ['hidden', true], ['reduced', true], ['modal', true], ['width', 699]])
+  for (const [k, v] of [['enabled', false], ['hidden', true], ['width', 699]])
     assert.equal(_.canShow({...ok, [k]: v}), false, k);
+  // A sheet or reduced motion no longer hides him: the sheet covers him, reduced motion sits him still.
+  assert.equal(_.canShow({...ok, modal: true, reduced: true}), true);
+  assert.match(src, /if\(reducedNow\(\)\)\{[^\n]*SIT\(/, 'reduced motion draws a still sitting frame');
+  assert.match(_.markup(), /z-index:25/, 'under the sheets and the gate');
   assert.equal(_.canShow({...ok, width: 700}), true);
   const node = sel => ({closest: s => (s.split(',').map(x => x.trim()).includes(sel) ? {} : null)});
   for (const sel of ['canvas', 'iframe', 'button', 'a[href]', 'input', 'label', '[role="option"]', '[draggable="true"]', 'dialog', '[role="dialog"]', '[role="menu"]', '.back', '.pop', '.mp-panel', '.mp-tray', '.mp-pick', '.markdown-menu', '.fit-food-panel', '.toast'])
@@ -101,6 +108,21 @@ test('lanes come from click density on the bottom edge, and decay', () => {
   _.heatDecay(d, now + _.HALF_LIFE); assert(Math.abs(d.h[i0] - 1) < 1e-9, 'halves in one half-life');
 });
 
+test('corner fallback, nearest lane, wandering, and the throttled idle loop', () => {
+  const {_} = load(); const base = (_.ROWS - 1) * _.COLS;
+  const z = _.heatNew(); for (let c = 0; c < _.COLS; c += 2) z.h[base + c] = 3;
+  assert.equal(_.laneNear(z.h, 5), null); assert.equal(_.corner(z.h), _.COLS - 1, 'right corner is quieter');
+  z.h[base + _.COLS - 1] = 9; assert.equal(_.corner(z.h), 0); z.h[base] = 9; assert.equal(_.corner(z.h), 0, 'ties go left');
+  const n = _.heatNew(); for (const c of [3, 8]) n.h[base + c] = 5;
+  const J = x => JSON.parse(JSON.stringify(x));
+  assert.deepEqual(J(_.laneNear(n.h, 10)), {c0: 9, c1: 11}); assert.deepEqual(J(_.laneNear(n.h, 5)), {c0: 4, c1: 7}); assert.deepEqual(J(_.laneNear(n.h, 3)), {c0: 0, c1: 2});
+  for (let i = 0; i < 20; i++) { const l = _.pickLane(n.h, () => i / 20, {c0: 4, c1: 7}); assert(!(l.c0 === 4 && l.c1 === 7), 'wandering picks another lane'); }
+  assert.deepEqual([0, .5, .9].map(_.nextActivity), ['sit', 'chase', 'wander']);
+  assert.equal(_.IDLE_MS, 125); assert.equal(_.loopDelay({sitting: true}), 125);
+  for (const k of ['near', 'hovered', 'bubble', 'hop']) assert.equal(_.loopDelay({sitting: true, [k]: true}), 0, k);
+  assert.equal(_.loopDelay({sitting: false}), 0); assert.equal(_.loopDelay({hidden: true}), -1, 'hidden tab pauses');
+});
+
 test('dialogue: 31 short lines, never the same twice in a row', () => {
   const {_} = load();
   assert.equal(_.LINES.length, 31); assert.equal(new Set(_.LINES).size, 31);
@@ -112,6 +134,7 @@ test('dialogue: 31 short lines, never the same twice in a row', () => {
 test('pixel engine exposes only what the buddy needs, and forces a faceplant on request', () => {
   const ctx = {window: {}, Math, console}; ctx.window = ctx; vm.createContext(ctx); vm.runInContext(pixel, ctx);
   const P = ctx.OYPixel;
+  for (const k of ['sit', 'sit2']) assert(pixel.includes(' ' + k + ':['), k + ' legs'); assert(/read:\[\[/.test(pixel), 'read arm'); assert(/blink/.test(pixel), 'blink');
   for (const k of ['makePix', 'makePaper', 'Chaser', 'chasePose', 'paperTarget', 'runF', 'tick', 'reduced', 'faceplant']) assert.equal(typeof P[k], 'function', k);
   const c = new P.Chaser(); P.faceplant(); c.step(.016, 0, true); assert.equal(c.state, 'trip');
   for (let i = 0; i < 200; i++) c.step(.016, i * .016, true);
@@ -129,7 +152,8 @@ test('Settings ▸ Site buddy in the real app: default on, off removes him at on
   const box = d.querySelector('#settingsBuddyToggle');
   assert(box && box.checked, 'on by default');
   assert.match(d.querySelector('#settingsBuddy').textContent, /Site buddy/);
-  w.OYBuddy.show();                       // the debug call forces an appearance
+  Object.defineProperty(d, 'hidden', {configurable: true, get: () => false});
+  w.OYBuddy.show();
   assert(d.getElementById('oyBuddy'), 'he is on the page');
   box.checked = false; box.dispatchEvent(new w.Event('change', {bubbles: true}));
   assert.equal(w.localStorage.getItem('oym_buddy'), '0');
