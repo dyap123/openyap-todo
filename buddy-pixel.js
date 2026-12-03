@@ -26,6 +26,8 @@ const LEGS={
  run1:["....BBBBBB......","...BbB..BBB.....","..DDD....DDD....","..DD.....DDDD..."],
  run2:["....BBBBBB......",".....BbBB.......",".....DDDD.......",".....DDDD......."],
  stand:["....BBBBBB......","....Bb..BB......","...DDD..DDD.....","...DDD..DDDD...."],
+ wide:["....BBBBBB......","...Bb....BB.....","..DDD....DDD....","..DDD....DDDD..."],
+ crouch:["................","....BBBBBB......","..DDD...DDD.....","..DDD...DDDD...."],
  tuck:["....BBBBBB......","...DDD..DDD.....","................","................"],
  // sitting (body lowered 3 rows): legs out in front, boots swinging between the two frames
  sit:["................","................","............DD..","...BBBBBBBBBDD.."],
@@ -33,7 +35,10 @@ const LEGS={
 const swapB=r=>r.replace(/[Bb]/g,c=>c==='B'?'b':'B');
 LEGS.run3=LEGS.run1.map(swapB); LEGS.run4=LEGS.run2.map(swapB);
 const ARMS={a:[[12,11,'o'],[13,10,'S']],b:[[12,12,'o'],[13,13,'S']],reach:[[12,11,'o'],[13,11,'S'],[14,11,'S']],
- up:[[12,10,'o'],[13,9,'S'],[13,8,'S'],[0,10,'o'],[0,9,'S'],[0,8,'S']],wave:[[12,10,'o'],[13,9,'S'],[14,8,'S']],read:[[12,12,'o'],[13,12,'S'],[13,11,'S']]};
+ up:[[12,10,'o'],[13,9,'S'],[13,8,'S'],[0,10,'o'],[0,9,'S'],[0,8,'S']],chest:[[12,12,'o'],[13,12,'S'],[14,12,'S']],
+ wave:[[12,10,'o'],[13,9,'S'],[14,8,'S']],read:[[12,12,'o'],[13,12,'S'],[13,11,'S']],thumb:[[12,11,'o'],[13,11,'S'],[14,11,'S'],[14,10,'S']]};
+/* Hard hat off (the hat toss): hair where the hat was. */
+const HAIR=["................","................","....KKKKKKK.....","...KDDDDDDDK....","..KDDDDDDDDDK..."];
 const PAPER=[["KKKKKK..","KPLLPPK.","KPPPPPPK","KPLLLPPK","KPPPPLPK","KPLLPLPK","KKKKKKKK"],
              ["........","KKKKKKKK","KPLLPPPK","KPPPPPPK","KPLLLPPK","KPLLPLPK","KKKKKKKK"]];
 function pixRows(parent,rows,dy){
@@ -47,16 +52,18 @@ function makePix(parent,px){
   const outer=el('g',{'shape-rendering':'crispEdges'},parent), g=el('g',{},outer);
   const flame=[0,1].map(i=>{ const fg=el('g',{display:'none'},g);
     pixPts(fg,i?[[1,14,'J'],[2,14,'F'],[1,15,'R'],[2,15,'J'],[1,16,'R']]:[[1,14,'F'],[2,14,'J'],[2,15,'R']]); return fg; });
-  const body=el('g',{},g); pixRows(body,BODY);
+  const body=el('g',{},g), hat=el('g',{},body), hair=el('g',{display:'none'},body);
+  pixRows(hat,BODY.slice(0,5)); pixRows(hair,HAIR); pixRows(body,BODY.slice(5),5);
   const shine=el('rect',{x:7,y:5,width:1,height:1,fill:PAL.w},body);
   const blink=el('g',{display:'none'},body); pixPts(blink,[[6,5,'S'],[5,6,'K'],[6,6,'K']]);   // the eye closes
   const legs={}; for(const k in LEGS){ legs[k]=el('g',{display:'none'},g); pixRows(legs[k],LEGS[k],15); }
   const arms={}; for(const k in ARMS){ arms[k]=el('g',{display:'none'},body); pixPts(arms[k],ARMS[k]); }
-  const cur={legs:null,arm:null,flame:-1,tf:'',bt:'',blink:false};
+  const cur={legs:null,arm:null,flame:-1,tf:'',bt:'',blink:false,hat:true};
   function show(map,key,prop){ if(cur[prop]===key)return; if(cur[prop]!=null&&map[cur[prop]])map[cur[prop]].setAttribute('display','none');
     if(key!=null&&map[key])map[key].setAttribute('display','inline'); cur[prop]=key; }
   return {g:outer,inner:g,px,
     set(o){ show(legs,o.legs,'legs'); show(arms,o.arm,'arm');
+      const h=o.hat!==false; if(h!==cur.hat){ cur.hat=h; hat.setAttribute('display',h?'inline':'none'); hair.setAttribute('display',h?'none':'inline'); }
       if(!!o.blink!==cur.blink){ cur.blink=!!o.blink; blink.setAttribute('display',cur.blink?'inline':'none'); }
       if(cur.flame!==o.flame){ flame.forEach((fg,i)=>fg.setAttribute('display',i===o.flame?'inline':'none')); cur.flame=o.flame; }
       const bt='translate(0 '+(o.bodyDy||0)+')'; if(bt!==cur.bt){ body.setAttribute('transform',bt); cur.bt=bt; }
@@ -124,5 +131,5 @@ function frame(ts){
 }
 function tick(fn){ ticks.add(fn); if(!raf&&typeof requestAnimationFrame==='function')raf=requestAnimationFrame(frame); return ()=>ticks.delete(fn); }
 
-window.OYPixel={SH,makePix,makePaper,Chaser,chasePose,paperTarget,runF,tick,reduced,faceplant(){ forceTok++; },_ticks:()=>ticks.size};
+window.OYPixel={el,PAL,SH,pixRows,HAT:BODY.slice(0,5),makePix,makePaper,Chaser,chasePose,paperTarget,runF,tick,reduced,faceplant(){ forceTok++; },_ticks:()=>ticks.size};
 })();

@@ -25,7 +25,8 @@ function load(store = {}) {
 }
 
 test('small, local, no interval timers, no names or addresses', () => {
-  assert(Buffer.byteLength(src) < 24 * 1024 && Buffer.byteLength(pixel) < 12 * 1024);
+  // 12-03: filing/building jobs, click reactions, the hat toss and 55 lines → 36 KB (was 24).
+  assert(Buffer.byteLength(src) < 36 * 1024 && Buffer.byteLength(pixel) < 12 * 1024);
   for (const file of [src, pixel]) {
     assert(!/https?:\/\//.test(file), 'no external URLs');
     assert(!/setInterval/.test(file), 'no interval timers');
@@ -34,10 +35,10 @@ test('small, local, no interval timers, no names or addresses', () => {
 });
 
 test('loaded deferred and versioned after the pixel engine, cached in the public shell', () => {
-  const a = html.indexOf('<script src="./buddy-pixel.js?v=2" defer></script>'), b = html.indexOf('<script src="./ui-buddy.js?v=2" defer></script>');
+  const a = html.indexOf('<script src="./buddy-pixel.js?v=3" defer></script>'), b = html.indexOf('<script src="./ui-buddy.js?v=3" defer></script>');
   assert(a > 0 && b > a, 'buddy-pixel.js, then ui-buddy.js, both deferred');
   assert.match(sw, /'\.\/buddy-pixel\.js', '\.\/ui-buddy\.js'/);
-  assert.match(sw, /openyap-shell-v18/);
+  assert.match(sw, /openyap-shell-v19/);
 });
 
 test('Settings default is on; he stays (no appear/vanish cycle); off is stored and schedules nothing', () => {
@@ -117,15 +118,25 @@ test('corner fallback, nearest lane, wandering, and the throttled idle loop', ()
   const J = x => JSON.parse(JSON.stringify(x));
   assert.deepEqual(J(_.laneNear(n.h, 10)), {c0: 9, c1: 11}); assert.deepEqual(J(_.laneNear(n.h, 5)), {c0: 4, c1: 7}); assert.deepEqual(J(_.laneNear(n.h, 3)), {c0: 0, c1: 2});
   for (let i = 0; i < 20; i++) { const l = _.pickLane(n.h, () => i / 20, {c0: 4, c1: 7}); assert(!(l.c0 === 4 && l.c1 === 7), 'wandering picks another lane'); }
-  assert.deepEqual([0, .5, .9].map(_.nextActivity), ['sit', 'chase', 'wander']);
+  // Jobs: sit, chase, file, build, wander — weighted, all reachable, never the same twice running.
+  { let r = 7; const rnd = () => { r = (r * 9301 + 49297) % 233280; return r / 233280; }; const seen = new Set(); let prev = '';
+    for (let i = 0; i < 4000; i++) { const a = _.nextIdle(prev, rnd()); assert(a in _.IDLE); assert.notEqual(a, prev); seen.add(a); prev = a; }
+    assert.deepEqual([...seen].sort(), ['build', 'chase', 'file', 'sit', 'wander']); }
+  assert.equal(_.loopDelay({work: true}), _.WORK_MS, 'filing/building step at 15 fps');
   assert.equal(_.IDLE_MS, 125); assert.equal(_.loopDelay({sitting: true}), 125);
   for (const k of ['near', 'hovered', 'bubble', 'hop']) assert.equal(_.loopDelay({sitting: true, [k]: true}), 0, k);
   assert.equal(_.loopDelay({sitting: false}), 0); assert.equal(_.loopDelay({hidden: true}), -1, 'hidden tab pauses');
 });
 
-test('dialogue: 31 short lines, never the same twice in a row', () => {
+test('dialogue: 55 short lines, never the same twice in a row, none of the last 8; four click reactions', () => {
   const {_} = load();
-  assert.equal(_.LINES.length, 31); assert.equal(new Set(_.LINES).size, 31);
+  assert.equal(_.LINES.length, 55); assert.equal(new Set(_.LINES).size, 55);
+  { let r = 3; const rnd = () => { r = (r * 9301 + 49297) % 233280; return r / 233280; }; const rec = [];
+    for (let i = 0; i < 500; i++) { const k = _.lineAvoiding(rec, rnd); assert(!rec.includes(k)); _.remember(rec, k); }
+    let p = ''; const seen = new Set(); for (let i = 0; i < 400; i++) { const k = _.nextReaction(p, rnd()); assert.notEqual(k, p); seen.add(k); p = k; }
+    assert.deepEqual([...seen].sort(), ['faceplant', 'jump', 'spin', 'startle']); }
+  assert(_.LINES.includes('Hard hat stays on. That one was a drill.'), 'the hat toss line');
+  assert(!/oy-loading-start/.test(src), 'no loading scenes in this app: no travel');
   for (const l of _.LINES) assert(l.length >= 10 && l.length <= 60, l);
   let prev = -1, r = 0; const rnd = () => { r = (r * 9301 + 49297) % 233280; return r / 233280; };
   for (let i = 0; i < 2000; i++) { const n = _.nextLine(prev, rnd); assert.notEqual(n, prev); prev = n; }
@@ -135,7 +146,10 @@ test('pixel engine exposes only what the buddy needs, and forces a faceplant on 
   const ctx = {window: {}, Math, console}; ctx.window = ctx; vm.createContext(ctx); vm.runInContext(pixel, ctx);
   const P = ctx.OYPixel;
   for (const k of ['sit', 'sit2']) assert(pixel.includes(' ' + k + ':['), k + ' legs'); assert(/read:\[\[/.test(pixel), 'read arm'); assert(/blink/.test(pixel), 'blink');
-  for (const k of ['makePix', 'makePaper', 'Chaser', 'chasePose', 'paperTarget', 'runF', 'tick', 'reduced', 'faceplant']) assert.equal(typeof P[k], 'function', k);
+  for (const k of ['makePix', 'makePaper', 'Chaser', 'chasePose', 'paperTarget', 'runF', 'tick', 'reduced', 'faceplant', 'el', 'pixRows']) assert.equal(typeof P[k], 'function', k);
+  assert.equal(P.HAT.length, 5, 'hard hat rows for the toss');
+  for (const k of ['crouch', 'wide']) assert(pixel.includes(' ' + k + ':['), k + ' legs');
+  assert(/thumb:\[\[/.test(pixel) && /chest:\[\[/.test(pixel), 'thumbs-up and dusting arms'); assert(/o\.hat!==false/.test(pixel), 'the hat comes off');
   const c = new P.Chaser(); P.faceplant(); c.step(.016, 0, true); assert.equal(c.state, 'trip');
   for (let i = 0; i < 200; i++) c.step(.016, i * .016, true);
   // Natural cycles never trip twice running.
